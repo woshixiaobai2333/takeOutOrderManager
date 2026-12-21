@@ -1,14 +1,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import "vue-sonner/style.css";
+import { toast, Toaster } from "vue-sonner";
+import OrderSearch from "./components/OrderSearch.vue";
 import { request } from "./api";
 import DashboardView from "./components/DashboardView.vue";
 import OrdersView from "./components/OrdersView.vue";
 import CleaningView from "./components/CleaningView.vue";
 import OrderDialog from "./components/OrderDialog.vue";
 import LoginView from "./components/LoginView.vue";
+import UiIcon from "./components/UiIcon.vue";
+// 让 Vite 按文件内容生成图标地址，避免改版后浏览器仍从固定地址读取旧图标。
+import logo from "./assets/favicon.svg?no-inline";
 
-const PAGES = ["dashboard", "orders", "cleaning"];
-const logo = import.meta.env.BASE_URL + "favicon.svg";
+const PAGES = { dashboard: "数据看板", orders: "订单管理", cleaning: "数据清洗" };
 
 const user = ref(null);
 const orders = ref([]);
@@ -20,9 +25,7 @@ const connection = ref("连接中…");
 const active = ref(currentPage());
 const keyword = ref("");
 const orderStatus = ref("");
-const notice = ref("");
 const editor = ref(null);
-let noticeTimer;
 
 const statuses = computed(() =>
   stats.value ? Object.keys(stats.value.counts) : [],
@@ -30,7 +33,7 @@ const statuses = computed(() =>
 
 function currentPage() {
   const page = window.location.hash.slice(1);
-  return PAGES.includes(page) ? page : "dashboard";
+  return Object.hasOwn(PAGES, page) ? page : "dashboard";
 }
 
 function syncPage() {
@@ -39,20 +42,18 @@ function syncPage() {
 }
 
 function clearWorkspace() {
-  clearTimeout(noticeTimer);
+  toast.dismiss();
   orders.value = [];
   stats.value = null;
   analysis.value = null;
   keyword.value = "";
   orderStatus.value = "";
-  notice.value = "";
 }
 
-function notify(message) {
+function notify(message, type = "error") {
   if (!user.value) return;
-  notice.value = message;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => (notice.value = ""), 4000);
+  if (type === "success") toast.success(message);
+  else toast.error(message);
 }
 
 async function load() {
@@ -93,15 +94,11 @@ function openForm(order = null) {
 }
 
 async function change(order, status) {
-  const question = `确认将订单 ${order.order_id} ${
-    status === "删除" ? "删除？" : `设为${status}？`
-  }`;
-  if (!confirm(question)) return;
-
   try {
     const url = "/api/orders/" + order.order_id;
     if (status === "删除") await request(url, "DELETE");
     else await request(url + "?status=" + status, "PATCH");
+    notify(status === "删除" ? "订单已删除" : "订单" + status, "success");
     await load();
   } catch (error) {
     notify(error.message);
@@ -111,14 +108,15 @@ async function change(order, status) {
 async function saved() {
   keyword.value = "";
   orderStatus.value = "";
+  notify("订单已保存", "success");
   await load();
-  notify("订单已保存");
 }
 
-function showOrders(status) {
-  keyword.value = "";
+function showOrders(status, search = "") {
+  keyword.value = search;
   orderStatus.value = status;
   active.value = "orders";
+  window.scrollTo(0, 0);
   if (window.location.hash !== "#orders") window.location.hash = "orders";
 }
 
@@ -128,46 +126,41 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("hashchange", syncPage);
-  clearTimeout(noticeTimer);
+  toast.dismiss();
 });
 </script>
 
 <template>
   <LoginView v-if="!user" @logged-in="loggedIn" />
 
-  <div v-else class="app-layout">
-    <aside>
-      <a class="brand" href="#dashboard">
-        <img :src="logo" alt="" width="44">
-        <span>校园食刻<small>外卖订单分析与管理</small></span>
-      </a>
-      <nav>
-        <a href="#dashboard" :class="{ active: active === 'dashboard' }">
-          <svg viewBox="0 0 24 24">
-            <path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z" />
-          </svg>数据看板
+  <template v-else>
+    <header class="topbar">
+      <div class="workspace">
+        <a class="brand" href="#dashboard">
+          <img :src="logo" alt="" width="32" height="32">
+          校园食刻
         </a>
-        <a href="#orders" :class="{ active: active === 'orders' }">
-          <svg viewBox="0 0 24 24">
-            <path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 13h4" />
-          </svg>订单管理
-        </a>
-        <a href="#cleaning" :class="{ active: active === 'cleaning' }">
-          <svg viewBox="0 0 24 24">
-            <path d="m10 3 2.3 5.7L18 11l-5.7 2.3L10 19l-2.3-5.7L2 11l5.7-2.3zM19 15v6m-3-3h6" />
-          </svg>数据清洗
-        </a>
-      </nav>
-      <div class="sidebar-footer">
-        <span class="current-user">当前用户：{{ user }}</span>
-        <button type="button" class="logout" @click="logout">退出登录</button>
-        <small class="connection">{{ connection }}</small>
+        <nav aria-label="主导航">
+          <a
+            v-for="(label, page) in PAGES" :key="page"
+            :href="'#' + page" :aria-current="active === page ? 'page' : undefined"
+          >{{ label }}</a>
+        </nav>
+        <OrderSearch :orders="orders" @search="showOrders('', $event)" />
+        <div class="account">
+          <span class="connection" :class="{ online: connection === '数据库已连接' }">
+            {{ connection }}
+          </span>
+          <span class="current-user" :title="'当前用户：' + user">
+            <UiIcon name="user" />
+            <span>{{ user }}</span>
+          </span>
+          <button type="button" class="logout" @click="logout">退出登录</button>
+        </div>
       </div>
-    </aside>
+    </header>
 
-    <main>
-      <div id="notice" role="status" :hidden="!notice">{{ notice }}</div>
-
+    <main class="workspace">
       <DashboardView
         v-if="active === 'dashboard'"
         :orders="orders"
@@ -196,13 +189,16 @@ onBeforeUnmount(() => {
       />
     </main>
 
+    <Toaster
+      position="bottom-right" :duration="3600" :visible-toasts="3" close-button
+      container-aria-label="操作提示" :toast-options="{ closeButtonAriaLabel: '关闭提示' }"
+    />
     <OrderDialog
       ref="editor"
       :categories="categories"
       :max-quantity="limits.max_quantity"
       :max-price="limits.max_price"
       @saved="saved"
-      @notify="notify"
     />
-  </div>
+  </template>
 </template>
