@@ -1,0 +1,4 @@
+# 开发和自查工具（可选安装）
+-r requirements.txt
+pytest>=8.0
+ruff>=0.8

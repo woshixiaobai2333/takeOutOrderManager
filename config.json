@@ -1,0 +1,16 @@
+{
+  "database": {
+    "host": "127.0.0.1",
+    "port": 13306,
+    "user": "root",
+    "password": "123456",
+    "database": "takeout_mvp"
+  },
+  "categories": ["主食", "小吃", "饮品", "甜品", "套餐"],
+  "ranking_limit": 3,
+  "max_quantity": 10,
+  "max_price": 100,
+  "log_file": "logs/orders.log",
+  "report_file": "data/report.json",
+  "sample_file": "data/orders.csv"
+}

@@ -1,0 +1,30 @@
+[project]
+name = "takeout-order-manager"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn>=0.30,<1.0",
+    "pymysql>=1.1,<3.0",
+    "cryptography>=43.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+exclude = [".venv", "app/static", "data", "logs", "sql", "docs"]
+
+[tool.ruff.lint]
+# E：语法风格类；F：未使用变量、导入等明显错误；W：警告
+select = ["E", "F", "W"]
+# 中文提示语和 SQL 行较长，不强制 120 字符换行
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
