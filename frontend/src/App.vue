@@ -6,6 +6,7 @@ import OrderSearch from "./components/OrderSearch.vue";
 import { request } from "./api";
 import DashboardView from "./components/DashboardView.vue";
 import OrdersView from "./components/OrdersView.vue";
+import AnalysisView from "./components/AnalysisView.vue";
 import CleaningView from "./components/CleaningView.vue";
 import OrderDialog from "./components/OrderDialog.vue";
 import LoginView from "./components/LoginView.vue";
@@ -13,7 +14,12 @@ import UiIcon from "./components/UiIcon.vue";
 // 让 Vite 按文件内容生成图标地址，避免改版后浏览器仍从固定地址读取旧图标。
 import logo from "./assets/favicon.svg?no-inline";
 
-const PAGES = { dashboard: "数据看板", orders: "订单管理", cleaning: "数据清洗" };
+const PAGES = {
+  dashboard: "数据看板",
+  orders: "订单管理",
+  analysis: "消费分析",
+  cleaning: "数据清洗",
+};
 
 const user = ref(null);
 const orders = ref([]);
@@ -23,7 +29,7 @@ const categories = ref([]);
 const limits = ref({ max_quantity: null, max_price: null });
 const connection = ref("连接中…");
 const active = ref(currentPage());
-const keyword = ref("");
+const search = ref({ text: "", exact: false });
 const orderStatus = ref("");
 const editor = ref(null);
 
@@ -39,6 +45,7 @@ function currentPage() {
 function syncPage() {
   if (!user.value) return;
   active.value = currentPage();
+  window.scrollTo(0, 0);
 }
 
 function clearWorkspace() {
@@ -46,7 +53,7 @@ function clearWorkspace() {
   orders.value = [];
   stats.value = null;
   analysis.value = null;
-  keyword.value = "";
+  setSearch("");
   orderStatus.value = "";
 }
 
@@ -106,14 +113,19 @@ async function change(order, status) {
 }
 
 async function saved() {
-  keyword.value = "";
+  setSearch("");
   orderStatus.value = "";
   notify("订单已保存", "success");
   await load();
 }
 
-function showOrders(status, search = "") {
-  keyword.value = search;
+// 点击具体的订单时精确匹配编号。手动输入或重置后恢复多字段模糊搜索。
+function setSearch(text, exact = false) {
+  search.value = { text, exact };
+}
+
+function showOrders(status, text = "", exact = false) {
+  setSearch(text, exact);
   orderStatus.value = status;
   active.value = "orders";
   window.scrollTo(0, 0);
@@ -134,60 +146,70 @@ onBeforeUnmount(() => {
   <LoginView v-if="!user" @logged-in="loggedIn" />
 
   <template v-else>
-    <header class="topbar">
-      <div class="workspace">
+    <div class="workspace">
+      <header class="sidebar">
         <a class="brand" href="#dashboard">
           <img :src="logo" alt="" width="32" height="32">
           校园食刻
         </a>
-        <nav aria-label="主导航">
+        <OrderSearch
+          :orders="orders"
+          @search="showOrders('', $event)"
+          @select="showOrders('', $event, true)"
+        />
+        <nav class="main-nav" aria-label="主导航">
           <a
             v-for="(label, page) in PAGES" :key="page"
             :href="'#' + page" :aria-current="active === page ? 'page' : undefined"
-          >{{ label }}</a>
+          >
+            <UiIcon :name="page" width="19" height="19" />
+            {{ label }}
+          </a>
         </nav>
-        <OrderSearch :orders="orders" @search="showOrders('', $event)" />
         <div class="account">
-          <span class="connection" :class="{ online: connection === '数据库已连接' }">
-            {{ connection }}
-          </span>
+          <UiIcon name="user" width="20" height="20" />
           <span class="current-user" :title="'当前用户：' + user">
-            <UiIcon name="user" />
             <span>{{ user }}</span>
+            <small class="connection" :class="{ online: connection === '数据库已连接' }">
+              {{ connection }}
+            </small>
           </span>
-          <button type="button" class="logout" @click="logout">退出登录</button>
+          <button type="button" class="icon-button logout" aria-label="退出登录" title="退出登录" @click="logout">
+            <UiIcon name="logout" width="18" height="18" />
+          </button>
         </div>
-      </div>
-    </header>
+      </header>
 
-    <main class="workspace">
-      <DashboardView
-        v-if="active === 'dashboard'"
-        :orders="orders"
-        :stats="stats"
-        :analysis="analysis"
-        @new="openForm()"
-        @pending="showOrders('待处理')"
-        @all="showOrders('')"
-      />
-
-      <OrdersView
-        v-else-if="active === 'orders'"
-        :orders="orders"
-        :statuses="statuses"
-        v-model:keyword="keyword"
-        v-model:status="orderStatus"
-        @new="openForm()"
-        @edit="openForm"
-        @change="change"
-      />
-
-      <CleaningView
-        v-else
-        @imported="load"
-        @notify="notify"
-      />
-    </main>
+      <main>
+        <CleaningView v-if="active === 'cleaning'" @imported="load" @notify="notify" />
+        <div v-else-if="!stats" class="empty" role="status">
+          {{ connection }}
+          <button v-if="connection !== '连接中…'" @click="load">重试</button>
+        </div>
+        <DashboardView
+          v-else-if="active === 'dashboard'"
+          :orders="orders"
+          :stats="stats"
+          @new="openForm()"
+          @orders="showOrders"
+          @select="showOrders('', $event, true)"
+          @change="change"
+        />
+        <OrdersView
+          v-else-if="active === 'orders'"
+          :orders="orders"
+          :statuses="statuses"
+          :keyword="search.text"
+          :exact="search.exact"
+          @update:keyword="setSearch"
+          v-model:status="orderStatus"
+          @new="openForm()"
+          @edit="openForm"
+          @change="change"
+        />
+        <AnalysisView v-else :analysis="analysis" :sales="stats.sales" />
+      </main>
+    </div>
 
     <Toaster
       position="bottom-right" :duration="3600" :visible-toasts="3" close-button
