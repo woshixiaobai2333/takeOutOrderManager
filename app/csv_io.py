@@ -5,9 +5,9 @@ import io
 import json
 import logging
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from pymysql.err import IntegrityError
 
@@ -42,42 +42,22 @@ class CleaningReport:
         """遇到坏行时保留线索，方便打开原始 CSV 对照检查。"""
         self.errors.append({"line": line, "reason": reason})
 
-    def accepted_count(self) -> int:
-        """每条异常只记录一次，所以保留数等于原始数减去剔除数。"""
-        return self.before - len(self.errors)
-
-    def reason_counts(self) -> dict:
-        """同一种错误可能影响多行，按原因统计出现次数。"""
-        counts = {}
-        for error in self.errors:
-            reason = error["reason"]
-            counts[reason] = counts.get(reason, 0) + 1
-        return counts
-
     def to_dict(self) -> dict:
         """让网页显示的数字和下载的报告来自同一份数据。"""
         return {
             "time": self.time,
             "before": self.before,
-            "after": self.accepted_count(),
+            "after": self.before - len(self.errors),
             "rejected": len(self.errors),
-            "reasons": self.reason_counts(),
+            "reasons": dict(Counter(error["reason"] for error in self.errors)),
             "errors": self.errors,
         }
 
     def save(self, path: Path) -> None:
-        """先完整写入临时文件，再替换旧报告，避免网页刷新时读到半份 JSON。"""
-        content = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+        """写入报告文件，网页刷新后通过 /api/report 读取。"""
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = None
-        try:
-            with NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as file:
-                temp_path = Path(file.name)
-                file.write(content)
-            temp_path.replace(path)
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
+        text = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+        path.write_text(text, encoding="utf-8")
 
 
 def export_csv(orders: list[Order]) -> str:
@@ -85,8 +65,7 @@ def export_csv(orders: list[Order]) -> str:
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=FIELDS)
     writer.writeheader()
-    for order in orders:
-        writer.writerow(order.to_dict())
+    writer.writerows(order.to_dict() for order in orders)
     return "\ufeff" + output.getvalue()
 
 
@@ -125,21 +104,19 @@ def export_analysis(data: dict) -> str:
 
 
 def read_csv(content: bytes) -> list[tuple[int, dict]]:
-    """文件级错误在连接数据库前发现。文件格式正确才开始逐行校验。"""
+    """读入 CSV，返回 (原始行号, 行字典) 列表。文件级错误在连接数据库前发现。"""
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ValueError("文件编码错误，请另存为 UTF-8 CSV") from None
 
-    rows = []
     try:
         reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
         if reader.fieldnames != FIELDS:
             raise ValueError("表头不正确，请按示例 CSV 的列名和顺序填写")
 
-        for row in reader:
-            # 读取器会跳过空行，因此不能用列表下标加二作为原始行号。
-            rows.append((reader.line_num, row))
+        # 读取器会跳过空行，因此用它的 line_num 作为原始行号，而不是列表下标加二。
+        rows = [(reader.line_num, row) for row in reader]
     except csv.Error:
         raise ValueError("CSV 格式错误，请检查引号和分隔符") from None
 
@@ -191,9 +168,12 @@ def import_csv(content: bytes) -> dict:
             for line, row in rows:
                 try:
                     fields = clean_row(row)
-                    cursor.execute(database.INSERT, fields)
                 except ValueError as exc:
                     report.reject(line, str(exc))
+                    continue
+
+                try:
+                    cursor.execute(database.INSERT, fields)
                 except IntegrityError as exc:
                     # 1062 表示重复主键，既可能与旧订单重复，也可能是文件内重复。
                     if exc.args[0] != 1062:
@@ -206,7 +186,7 @@ def import_csv(content: bytes) -> dict:
             conn.rollback()
             raise
 
-    logging.info("清洗 %d 条，导入 %d 条", report.before, report.accepted_count())
+    logging.info("清洗 %d 条，导入 %d 条", report.before, report.before - len(report.errors))
     if report.errors:
         logging.warning("剔除 %d 条，详见 %s", len(report.errors), report_file)
 

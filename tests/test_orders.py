@@ -8,7 +8,9 @@ from pathlib import Path
 from decimal import Decimal
 
 import pytest
+from pymysql.err import IntegrityError
 
+from app import csv_io
 from app.analysis import OrderStatistics, average_price
 from app.csv_io import CleaningReport, clean_row, export_analysis, import_csv, read_csv
 from app.orders import Order, validate
@@ -172,3 +174,68 @@ def test_csv_line_numbers() -> None:
     assert line == 3
     with pytest.raises(ValueError, match="列数"):
         clean_row(row)
+
+
+class FakeCursor:
+    """只模拟 INSERT：订单号已存在时抛出与 MySQL 相同的 1062 错误。"""
+
+    def __init__(self, ids: set[str]) -> None:
+        self.ids = ids
+
+    def __enter__(self) -> "FakeCursor":
+        return self
+
+    def __exit__(self, *args) -> None:
+        pass
+
+    def execute(self, sql: str, fields: dict) -> None:
+        if fields["order_id"] in self.ids:
+            raise IntegrityError(1062, "Duplicate entry")
+        self.ids.add(fields["order_id"])
+
+
+class FakeConnection:
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+
+    def __enter__(self) -> "FakeConnection":
+        return self
+
+    def __exit__(self, *args) -> None:
+        pass
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self.ids)
+
+    def begin(self) -> None:
+        pass
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        raise AssertionError("正常跳过坏行时不应回滚")
+
+
+def test_import_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """合格行写入数据库，重复和不合法的行写进报告，保存的报告与返回值一致。"""
+    row = "A1,小林,一食堂,炒饭,主食,12.50,2,已完成,2025-05-10 12:00:00"
+    lines = [
+        ",".join(csv_io.FIELDS),
+        row,
+        row,
+        "A2,小林,一食堂,炒饭,主食,-1,2,已完成,2025-05-10 12:00:00",
+        "A3,小林,二食堂,炒饭,主食,10,1,已完成,2025-05-11 12:00:00",
+    ]
+    connection = FakeConnection()
+    monkeypatch.setattr(csv_io.database, "connect", lambda: connection)
+    monkeypatch.setattr(csv_io, "report_file", tmp_path / "report.json")
+
+    result = import_csv("\n".join(lines).encode())
+
+    assert connection.ids == {"A1", "A3"}
+    assert (result["before"], result["after"]) == (4, 2)
+    assert result["reasons"] == {"订单号重复": 1, "单价必须是正数，最多两位小数": 1}
+    assert [error["line"] for error in result["errors"]] == [3, 4]
+    saved = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert saved == result
