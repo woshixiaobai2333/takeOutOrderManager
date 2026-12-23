@@ -1,5 +1,3 @@
-"""接口层。收到请求后，交给订单对象处理业务，再调用数据库或文件模块。"""
-
 import logging
 
 import pymysql
@@ -22,7 +20,6 @@ app.mount("/static", StaticFiles(directory=static))
 @app.exception_handler(ValueError)
 @app.exception_handler(RequestValidationError)
 def input_error(request: Request, exc: Exception) -> JSONResponse:
-    """区分订单业务校验与 FastAPI 请求参数错误。"""
     if isinstance(exc, ValueError):
         message = str(exc)
     else:
@@ -33,7 +30,6 @@ def input_error(request: Request, exc: Exception) -> JSONResponse:
 
 @app.exception_handler(pymysql.MySQLError)
 def database_error(request: Request, exc: pymysql.MySQLError) -> JSONResponse:
-    """按 MySQL 错误号给出排查建议，技术细节只写入日志。"""
     logging.error("%s %s", request.url.path, exc)
     code = exc.args[0] if exc.args else None
     tips = {
@@ -50,14 +46,12 @@ def database_error(request: Request, exc: pymysql.MySQLError) -> JSONResponse:
 
 @app.exception_handler(OSError)
 def file_error(request: Request, exc: OSError) -> JSONResponse:
-    """文件读取失败时保留日志，页面只显示中文提示。"""
     logging.error("%s %s", request.url.path, exc)
     return JSONResponse({"detail": "文件不存在或无法读写，请检查配置路径。"}, status_code=500)
 
 
 @app.get("/")
 def home() -> FileResponse:
-    """浏览器打开网站时返回首页。"""
     return FileResponse(static / "index.html")
 
 
@@ -66,7 +60,6 @@ api = APIRouter(prefix="/api")
 
 @api.post("/login", tags=["登录"])
 def login(data: dict) -> dict:
-    """用输入的用户名和密码查询 users 表，匹配就返回用户。"""
     user = database.login(data.get("name", ""), data.get("password", ""))
     if user is None:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
@@ -75,7 +68,6 @@ def login(data: dict) -> dict:
 
 @api.post("/register", tags=["登录"])
 def register(data: dict) -> dict:
-    """把新的用户名和密码添加进 users 表，用户名不能重复。"""
     name = data.get("name", "").strip()
     password = data.get("password", "")
     if not name or not password:
@@ -91,7 +83,6 @@ def register(data: dict) -> dict:
 
 @api.get("/orders", tags=["订单管理"])
 def list_orders() -> dict:
-    """从同一批订单计算列表、看板和消费分析，避免多次查询出现数字不一致。"""
     orders = database.all_orders()
     stats = OrderStatistics(orders)
     return {
@@ -106,7 +97,6 @@ def list_orders() -> dict:
 
 @api.post("/orders", tags=["订单管理"])
 def create_order(data: dict) -> dict:
-    """先由订单类校验输入，再把新对象保存到数据库。"""
     order = Order.create(data)
     database.insert(order)
     logging.info("新增订单 %s，金额 %s 元", order.order_id, order.amount())
@@ -115,7 +105,6 @@ def create_order(data: dict) -> dict:
 
 @api.put("/orders/{order_id}", tags=["订单管理"])
 def edit_order(order_id: str, data: dict) -> None:
-    """找到原订单，业务层检查是否允许修改，数据层保存修改结果。"""
     order = database.get_order(order_id)
     old_amount = order.amount()
     order.edit(data)
@@ -125,7 +114,6 @@ def edit_order(order_id: str, data: dict) -> None:
 
 @api.patch("/orders/{order_id}", tags=["订单管理"])
 def finish_order(order_id: str, status: str) -> None:
-    """把待处理订单设为已完成或已取消。"""
     order = database.get_order(order_id)
     order.finish(status)
     database.finish(order)
@@ -134,7 +122,6 @@ def finish_order(order_id: str, status: str) -> None:
 
 @api.delete("/orders/{order_id}", tags=["订单管理"])
 def delete_order(order_id: str) -> None:
-    """删除之前，由订单对象确认当前状态为已取消。"""
     order = database.get_order(order_id)
     order.require_cancelled()
     database.delete(order)
@@ -142,7 +129,6 @@ def delete_order(order_id: str) -> None:
 
 
 def csv_download(content: str, filename: str) -> Response:
-    """设置下载文件名，浏览器收到响应后会把 CSV 保存为文件。"""
     return Response(
         content=content,
         media_type="text/csv",
@@ -152,7 +138,6 @@ def csv_download(content: str, filename: str) -> Response:
 
 @api.get("/analysis", tags=["消费分析"])
 def download_analysis() -> Response:
-    """重新查询当前订单，导出商家排行、餐品销量和每小时下单明细。"""
     stats = OrderStatistics(database.all_orders())
     data = stats.analysis()
     content = csv_io.export_analysis(data)
@@ -162,13 +147,11 @@ def download_analysis() -> Response:
 
 @api.post("/import", tags=["数据清洗"])
 def import_orders(content: bytes = Body(media_type="text/csv")) -> dict:
-    """接收 CSV 文件内容，返回本次导入的清洗报告。"""
     return csv_io.import_csv(content)
 
 
 @api.get("/export", tags=["数据清洗"])
 def export_orders() -> Response:
-    """下载全部订单原始字段，导出的文件可以再次导入。"""
     orders = database.all_orders()
     content = csv_io.export_csv(orders)
     logging.info("导出全部订单 %d 笔", len(orders))
@@ -177,7 +160,6 @@ def export_orders() -> Response:
 
 @api.get("/sample", tags=["数据清洗"])
 def sample() -> FileResponse:
-    """下载包含异常行的演示数据。"""
     if not sample_file.is_file():
         raise ValueError("找不到示例 CSV，请检查 sample_file 路径")
     return FileResponse(sample_file, filename="sample.csv")
@@ -185,7 +167,6 @@ def sample() -> FileResponse:
 
 @api.get("/report", tags=["数据清洗"])
 def report() -> Response:
-    """下载最近一次保存的清洗报告，初次运行没有报告时返回 null。"""
     if not report_file.is_file():
         return JSONResponse(None)
     return FileResponse(report_file, filename="report.json")

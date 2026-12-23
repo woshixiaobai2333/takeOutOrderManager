@@ -1,5 +1,3 @@
-"""CSV 读写。原始订单表可以导回系统，消费分析表用于阅读和答辩。"""
-
 import csv
 import io
 import json
@@ -15,7 +13,6 @@ from app import database
 from app.config import report_file
 from app.orders import STATES, Order, validate
 
-# 导出和导入共用同一份表头，不包含计算出来的金额。
 FIELDS = [
     "order_id",
     "student",
@@ -30,20 +27,15 @@ FIELDS = [
 
 
 class CleaningReport:
-    """记录一次导入的结果。每次导入创建一个新实例，错误列表不会在两次导入间共享。"""
-
     def __init__(self, before: int) -> None:
-        """记录非空数据行数量，不计表头。"""
         self.before = before
-        self.errors: list[dict] = []  # 每条异常记录的原始行号和第一个错误原因
+        self.errors: list[dict] = []
         self.time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     def reject(self, line: int, reason: str) -> None:
-        """遇到坏行时保留线索，方便打开原始 CSV 对照检查。"""
         self.errors.append({"line": line, "reason": reason})
 
     def to_dict(self) -> dict:
-        """让网页显示的数字和下载的报告来自同一份数据。"""
         return {
             "time": self.time,
             "before": self.before,
@@ -54,14 +46,12 @@ class CleaningReport:
         }
 
     def save(self, path: Path) -> None:
-        """写入报告文件，网页刷新后通过 /api/report 读取。"""
         path.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
         path.write_text(text, encoding="utf-8")
 
 
 def export_csv(orders: list[Order]) -> str:
-    """导出九个原始字段，文件开头加 BOM，方便 Excel 识别中文。"""
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=FIELDS)
     writer.writeheader()
@@ -70,7 +60,6 @@ def export_csv(orders: list[Order]) -> str:
 
 
 def analysis_row(group: str, name: str, item: dict, note: str = "") -> list:
-    """所有汇总行使用相同的列顺序和金额格式，避免商家、餐品和时段的数据错位。"""
     return [
         group,
         name,
@@ -83,7 +72,6 @@ def analysis_row(group: str, name: str, item: dict, note: str = "") -> list:
 
 
 def export_analysis(data: dict) -> str:
-    """导出消费合计、商家金额排行、餐品销量排行和全天时段明细。"""
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["统计项目", "名称", "已完成笔数", "售出份数", "消费金额（元）", "客单价（元）", "说明"])
@@ -104,7 +92,6 @@ def export_analysis(data: dict) -> str:
 
 
 def read_csv(content: bytes) -> list[tuple[int, dict]]:
-    """读入 CSV，返回 (原始行号, 行字典) 列表。文件级错误在连接数据库前发现。"""
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -115,7 +102,6 @@ def read_csv(content: bytes) -> list[tuple[int, dict]]:
         if reader.fieldnames != FIELDS:
             raise ValueError("表头不正确，请按示例 CSV 的列名和顺序填写")
 
-        # 读取器会跳过空行，因此用它的 line_num 作为原始行号，而不是列表下标加二。
         rows = [(reader.line_num, row) for row in reader]
     except csv.Error:
         raise ValueError("CSV 格式错误，请检查引号和分隔符") from None
@@ -126,7 +112,6 @@ def read_csv(content: bytes) -> list[tuple[int, dict]]:
 
 
 def check_time(text: str) -> datetime:
-    """解析 CSV 中的历史时间，拒绝无法存入 MySQL 的日期和未来时间。"""
     try:
         time = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M:%S")
     except ValueError:
@@ -138,7 +123,6 @@ def check_time(text: str) -> datetime:
 
 
 def clean_row(row: dict) -> dict:
-    """沿用网页的六项校验，再检查历史订单特有的编号、状态和时间。"""
     if None in row or None in row.values():
         raise ValueError("列数与表头不一致")
 
@@ -158,7 +142,6 @@ def clean_row(row: dict) -> dict:
 
 
 def import_csv(content: bytes) -> dict:
-    """文件检查、逐行清洗、写入订单、保存报告。原有订单不会被覆盖。"""
     rows = read_csv(content)
     report = CleaningReport(len(rows))
 
@@ -175,12 +158,10 @@ def import_csv(content: bytes) -> dict:
                 try:
                     cursor.execute(database.INSERT, fields)
                 except IntegrityError as exc:
-                    # 1062 表示重复主键，既可能与旧订单重复，也可能是文件内重复。
                     if exc.args[0] != 1062:
                         raise
                     report.reject(line, "订单号重复")
 
-            # 文件中的坏行允许跳过，数据库本身出错时要撤销本批写入。
             conn.commit()
         except Exception:
             conn.rollback()
@@ -190,7 +171,6 @@ def import_csv(content: bytes) -> dict:
     if report.errors:
         logging.warning("剔除 %d 条，详见 %s", len(report.errors), report_file)
 
-    # 订单此时已经提交。报告写入失败时要明确告知，避免误以为订单未导入。
     result = report.to_dict()
     try:
         report.save(report_file)
